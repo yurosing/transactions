@@ -24,7 +24,7 @@ public class VillagerMarketListener implements Listener {
         this.plugin = plugin;
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBuyShopItems(BuyShopItemsEvent e) {
         String eventKey = "transaction-villagermarket-buy";
         if (!plugin.getConfigManager().eventEnabled.getOrDefault(eventKey, true)) return;
@@ -59,7 +59,7 @@ public class VillagerMarketListener implements Listener {
                 task -> tm.shopInProgress.remove(uuid), 3 * 20L);
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onSellShopItems(SellShopItemsEvent e) {
         String eventKey = "transaction-villagermarket-sell";
         if (!plugin.getConfigManager().eventEnabled.getOrDefault(eventKey, true)) return;

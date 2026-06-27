@@ -24,6 +24,7 @@ public class Transactions extends JavaPlugin {
     private GuiManager guiManager;
     private Economy economy;
     private Updater updater;
+    private com.tyurvib.transactions.listener.TransactionListener transactionListener;
 
     @Override
     public void onEnable() {
@@ -41,7 +42,8 @@ public class Transactions extends JavaPlugin {
         this.guiManager = new GuiManager(this);
         this.updater = new Updater(this, "GbElTVjA");
         getCommand("transactions").setExecutor(new TransactionsCommand(this));
-        getServer().getPluginManager().registerEvents(new TransactionListener(this), this);
+        this.transactionListener = new TransactionListener(this);
+        getServer().getPluginManager().registerEvents(transactionListener, this);
         // Подключение QuickShop Hikari если присутствует
         if (getServer().getPluginManager().getPlugin("QuickShop-Hikari") != null) {
             getServer().getPluginManager().registerEvents(new QuickShopListener(this), this);
@@ -87,4 +89,5 @@ public class Transactions extends JavaPlugin {
     public GuiManager getGuiManager() { return guiManager; }
     public Economy getEconomy() { return economy; }
     public Updater getUpdater() { return updater; }
+    public com.tyurvib.transactions.listener.TransactionListener getTransactionListener() { return transactionListener; }
 }

@@ -201,11 +201,17 @@ public class DatabaseManager {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """;
 
+        // Drain queue into a local list first — so we can re-queue on failure
+        List<WriteTask> batch = new ArrayList<>(1000);
+        WriteTask polled;
+        while ((polled = writeQueue.poll()) != null && batch.size() < 1000) {
+            batch.add(polled);
+        }
+        if (batch.isEmpty()) return;
+
         db.setAutoCommit(false);
         try (PreparedStatement pstmt = db.prepareStatement(sql)) {
-            int count = 0;
-            WriteTask task;
-            while ((task = writeQueue.poll()) != null && count < 1000) {
+            for (WriteTask task : batch) {
                 Transaction t = task.transaction();
                 pstmt.setString(1, task.uuid().toString());
                 pstmt.setString(2, t.type.name());
@@ -214,19 +220,20 @@ public class DatabaseManager {
                 pstmt.setDouble(5, t.balanceBefore);
                 pstmt.setDouble(6, t.balanceAfter);
                 pstmt.setLong(7, t.timestamp);
-                pstmt.setBoolean(8, t.rolledBack);
+                pstmt.setBoolean(8, t.rolledBack.get());
                 for (int i = 0; i < 3; i++) {
                     if (i < t.params.length && t.params[i] != null) pstmt.setString(9 + i, t.params[i]);
                     else pstmt.setNull(9 + i, Types.VARCHAR);
                 }
                 pstmt.setString(12, t.source);
                 pstmt.addBatch();
-                count++;
             }
             pstmt.executeBatch();
             db.commit();
         } catch (SQLException e) {
             try { db.rollback(); } catch (SQLException ignored) {}
+            // Re-queue failed items so they are not silently lost
+            for (int i = batch.size() - 1; i >= 0; i--) writeQueue.offer(batch.get(i));
             plugin.getLogger().severe("Ошибка пакетной записи в БД: " + e.getMessage());
             throw e;
         } finally {
@@ -277,7 +284,8 @@ public class DatabaseManager {
                 ps.setString(1, uuid.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        list.add(mapTransaction(rs));
+                        Transaction mapped = mapTransaction(rs);
+                        if (mapped != null) list.add(mapped);
                     }
                 }
             }
@@ -296,7 +304,13 @@ public class DatabaseManager {
             try (Statement stmt = db.createStatement();
                  ResultSet rs = stmt.executeQuery("SELECT * FROM player_settings")) {
                 while (rs.next()) {
-                    UUID uuid = UUID.fromString(rs.getString("player_uuid"));
+                    UUID uuid;
+                    try {
+                        uuid = UUID.fromString(rs.getString("player_uuid"));
+                    } catch (IllegalArgumentException e) {
+                        plugin.getLogger().warning("Skipping player_settings row with malformed UUID: " + rs.getString("player_uuid"));
+                        continue;
+                    }
                     offsets.put(uuid, rs.getInt("gmt_offset"));
                     try {
                         FilterData f = new FilterData();
@@ -373,16 +387,24 @@ public class DatabaseManager {
     }
 
     public void clearAllTransactionsAsync() {
+        long cutoff = System.currentTimeMillis() - plugin.getConfigManager().cleanTransactionsPeriodMs;
         runOnDb(() -> {
-            try (Statement stmt = db.createStatement()) {
-                stmt.executeUpdate("DELETE FROM transactions");
-                stmt.execute("VACUUM;");
+            int deleted;
+            try (PreparedStatement ps = db.prepareStatement(
+                    "DELETE FROM transactions WHERE timestamp < ?")) {
+                ps.setLong(1, cutoff);
+                deleted = ps.executeUpdate();
+            }
+            if (deleted > 0) {
+                try (Statement stmt = db.createStatement()) {
+                    stmt.execute("VACUUM;");
+                }
             }
             lastCleanTime = System.currentTimeMillis();
-            // Очистка кеша — в следующем тике главного потока
+            final int count = deleted;
             foliaLib.getScheduler().runNextTick(t -> {
                 plugin.getTransactionManager().clearCache();
-                plugin.getLogger().info("База данных очищена и сжата.");
+                plugin.getLogger().info("Удалено " + count + " старых транзакций. База сжата.");
             });
         }).exceptionally(ex -> {
             plugin.getLogger().warning("Ошибка очистки БД: " + ex.getMessage());
@@ -427,8 +449,15 @@ public class DatabaseManager {
         for (int i = 0; i < 3; i++) {
             params[i] = rs.getString("param" + (i + 1));
         }
+        Type type;
+        try {
+            type = Type.valueOf(rs.getString("type"));
+        } catch (IllegalArgumentException e) {
+            plugin.getLogger().warning("Skipping transaction with unknown type: " + rs.getString("type"));
+            return null;
+        }
         Transaction t = new Transaction(
-                Type.valueOf(rs.getString("type")),
+                type,
                 rs.getString("key"),
                 rs.getDouble("amount"),
                 rs.getDouble("balance_before"),
@@ -438,7 +467,7 @@ public class DatabaseManager {
         );
         String src = rs.getString("source");
         t.source = (src != null && !src.isEmpty()) ? src : null;
-        t.rolledBack = rs.getBoolean("rolled_back");
+        t.rolledBack.set(rs.getBoolean("rolled_back"));
         return t;
     }
 }

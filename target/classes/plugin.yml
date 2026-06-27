@@ -36,6 +36,12 @@ permissions:
   transactions.source:
     description: Показывает источник плагина в транзакциях
     default: op
+  transactions.rollback:
+    description: Allows rolling back pay transactions via the GUI.
+    default: op
+  transactions.admin:
+    description: Allows disabling the plugin via /tr disable.
+    default: op
 depend:
   - Vault
   - VaultEvents

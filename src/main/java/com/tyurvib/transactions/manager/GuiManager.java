@@ -10,7 +10,6 @@ import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -19,7 +18,6 @@ import org.bukkit.profile.PlayerProfile;
 import org.bukkit.profile.PlayerTextures;
 
 import java.net.URL;
-import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -27,9 +25,11 @@ import java.util.concurrent.TimeUnit;
 public class GuiManager {
     private final Transactions plugin;
     private final Map<String, ItemStack> headCache = new ConcurrentHashMap<>();
-    private final ItemStack INCOME_ITEM = getHead(getTransactionHeadBase64(Type.INCOME));
-    private final ItemStack EXPENSE_ITEM = getHead(getTransactionHeadBase64(Type.EXPENSE));
-    private final ItemStack PAY_ITEM = getHead(getTransactionHeadBase64(Type.YELLOW));
+    // DateTimeFormatter immutable и потокобезопасен — можно шарить между region-потоками Folia
+    private final Map<Integer, java.time.format.DateTimeFormatter> dtfCache = new ConcurrentHashMap<>();
+    private final ItemStack INCOME_ITEM  = getHead("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZDY3ZGNlNDY0NTM0OWU0MWE3ZjM1Nzk3ZTJiOTI3OWUzNWE2NWY1ZTgxYTM0NDk2ODg1ZDI3MjY4ZjM2OTEzOSJ9fX0=");
+    private final ItemStack EXPENSE_ITEM = getHead("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNGQxMTEwOWY0YWIwM2FhNmM1Yjc2Y2FkMTI5MTc2ZmZiMWZjZThjMTc0ZTY5YzllOGJhMDZiOWY4MDYxZTVhZCJ9fX0=");
+    private final ItemStack PAY_ITEM     = getHead("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZTQ2N2E3YjlkNzZiYTZkMGZlZDc0MzYwMjUzM2ZjOThjODdhZjBjNjBmODBmMzhkYTc3NGY3YTAxYTIwOTNmYSJ9fX0=");
     public static final String SELECTED_HEAD = "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvOTIxOTI4ZWE2N2QzYThiOTdkMjEyNzU4ZjE1Y2NjYWMxMDI0Mjk1YjE4NWIzMTkyNjQ4NDRmNGM1ZTFlNjFlIn19fQ==";
     public static final String UNSELECTED_HEAD = "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvMjVlZjY4ZGNiZDU4MjM0YmE3YWVlMmFkOTFjYTZmYTdjZTIzZjlhMzIzNDViNDhkNmU1ZjViODZhNjhiNWIifX19";
     public static final String SEARCH_HEAD = "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZjc0OGYyMTM1ODhkYmY0NDE1Y2UyNGZlNjZkZTM1MjY4MTZiZjM1ZGY4ZTM5OGY5OGVmZWMyZmIwODk1NmEzIn19fQ==";
@@ -43,13 +43,20 @@ public class GuiManager {
         TransactionManager tm = plugin.getTransactionManager();
         ConfigManager cm = plugin.getConfigManager();
 
-        tm.getTransactionsAsync(targetUUID).thenAccept(list -> {
+        tm.getTransactionsAsync(targetUUID).thenAccept(rawList -> {
+            // Snapshot before iterating — addTransaction() on a Folia entity thread can modify
+            // the synchronizedList concurrently, causing ConcurrentModificationException.
+            List<Transaction> list;
+            synchronized (rawList) { list = new ArrayList<>(rawList); }
             FilterData filter = tm.playerFilters.computeIfAbsent(player.getUniqueId(), k -> new FilterData());
             List<Transaction> filteredList = new ArrayList<>();
             long now = System.currentTimeMillis();
-            long cutoffTimestamp = (filter.timePeriod == TimePeriod.LAST_7_DAYS) ? now - TimeUnit.DAYS.toMillis(7) :
+            long weekCutoff = now - TimeUnit.DAYS.toMillis(7);
+            long cutoffTimestamp = (filter.timePeriod == TimePeriod.LAST_7_DAYS) ? weekCutoff :
                     (filter.timePeriod == TimePeriod.LAST_30_DAYS) ? now - TimeUnit.DAYS.toMillis(30) : 0;
 
+            // Compute weekly stats in the same pass to avoid a second O(n) scan in createStatsButton
+            double[] weekStats = {0.0, 0.0}; // [income, expense]
             for (Transaction t : list) {
                 if (filter.timePeriod == TimePeriod.ALL_TIME || t.timestamp >= cutoffTimestamp) {
                     if (filter.filterType == FilterType.ALL ||
@@ -60,55 +67,60 @@ public class GuiManager {
                         filteredList.add(t);
                     }
                 }
+                if (t.timestamp >= weekCutoff) {
+                    if (t.type == Type.INCOME) weekStats[0] += t.amount;
+                    else if (t.type == Type.EXPENSE) weekStats[1] += t.amount;
+                }
             }
-            filteredList.sort((t1, t2) -> Long.compare(t2.timestamp, t1.timestamp));
+
 
             foliaLib.getScheduler().runAtEntity(player, task -> {
                 if (!player.isOnline()) return;
 
-                double currentBalance = plugin.getEconomy().getBalance(Bukkit.getOfflinePlayer(targetUUID));
-                List<Double> balanceLog = calculateBalanceLog(filteredList, currentBalance);
-
-                Inventory inv = Bukkit.createInventory(null, 54, cm.getTranslation("gui-title") + targetName + " (#" + (page + 1) + ")");
-
                 int start = page * 45;
                 int end = Math.min(filteredList.size(), start + 45);
 
+                double currentBalance = plugin.getEconomy().getBalance(Bukkit.getOfflinePlayer(targetUUID));
+                double[] balanceLog = calculateBalanceLog(filteredList, currentBalance, end);
+
+                Inventory inv = Bukkit.createInventory(null, 54, cm.getTranslation("gui-title") + targetName + " (#" + (page + 1) + ")");
+
                 int gmtOffset = tm.playerGmtOffset.getOrDefault(player.getUniqueId(), cm.defaultGmtOffset);
-                SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm");
-                sdf.setTimeZone(TimeZone.getTimeZone("GMT" + (gmtOffset >= 0 ? "+" : "") + gmtOffset));
+                java.time.format.DateTimeFormatter dtf = dateFormatter(gmtOffset);
+
+                boolean showBal = tm.showBalance.getOrDefault(player.getUniqueId(), true);
+                boolean canSource = player.hasPermission("transactions.source");
+                boolean canRollback = player.hasPermission("transactions.rollback");
+                String timePrefix = "§r§7" + cm.getTranslation("time");
+                String rollbackHint = "§r§e" + cm.getTranslation("rollback-hint");
+                String sourcePrefix = "§r§8" + cm.getTranslation("source-plugin") + "§7";
 
                 for (int i = start; i < end; i++) {
                     Transaction t = filteredList.get(i);
-                    ItemStack item = (t.key.contains("pay") && t.params.length > 0)
+                    ItemStack item = (t.key.contains("pay") && t.params.length > 0 && t.params[0] != null)
                             ? getPlayerHead(t.params[0])
                             : getCachedTypeHead(t.type);
 
                     ItemMeta meta = item.getItemMeta();
-                    String colorCode = cm.getTransactionColor(t.type);
-                    meta.setDisplayName("§r" + colorCode + cm.getTranslatedDescription(t));
+                    meta.setDisplayName("§r" + cm.getTransactionColor(t.type) + cm.getTranslatedDescription(t));
 
-                    List<String> lore = new ArrayList<>();
-                    if (tm.showBalance.getOrDefault(player.getUniqueId(), true) && t.type != Type.YELLOW) {
-                        double after = balanceLog.get(i);
+                    List<String> lore = new ArrayList<>(3);
+                    if (showBal && t.type != Type.YELLOW) {
+                        double after = (i < balanceLog.length) ? balanceLog[i] : 0.0;
                         double before = after + (t.type == Type.INCOME ? -t.amount : t.amount);
                         lore.add("§r§f" + cm.getTranslation("balance-change",
                                 cm.getAmountFormatter().format(before),
                                 cm.getAmountFormatter().format(after)));
                     }
-                    lore.add("§r§7" + cm.getTranslation("time") + sdf.format(new Date(t.timestamp)));
-                    if (player.hasPermission("transactions.source") && t.source != null && !t.source.isEmpty()) {
-                        lore.add("§r§8" + cm.getTranslation("source-plugin") + "§7" + t.source);
-                    }
-                    if (player.hasPermission("transactions.rollback") && t.key.equals("transaction-pay-received") && !t.rolledBack) {
-                        lore.add("§r§e" + cm.getTranslation("rollback-hint"));
-                    }
+                    lore.add(timePrefix + dtf.format(java.time.Instant.ofEpochMilli(t.timestamp)));
+                    if (canSource && t.source != null && !t.source.isEmpty()) lore.add(sourcePrefix + t.source);
+                    if (canRollback && t.key.equals("transaction-pay-received") && !t.rolledBack.get()) lore.add(rollbackHint);
                     meta.setLore(lore);
                     item.setItemMeta(meta);
                     inv.setItem(i - start, item);
                 }
 
-                setupNavigationButtons(inv, page, end, filteredList.size(), cm, player, targetUUID, targetName, filter, list);
+                setupNavigationButtons(inv, page, end, filteredList.size(), cm, player, targetUUID, targetName, filter, weekStats);
 
                 tm.currentPage.put(player.getUniqueId(), page);
                 tm.searchTargetPlayer.put(player.getUniqueId(), targetName);
@@ -119,11 +131,11 @@ public class GuiManager {
         });
     }
 
-    private void setupNavigationButtons(Inventory inv, int page, int end, int totalSize, ConfigManager cm, Player player, UUID targetUUID, String targetName, FilterData filter, List<Transaction> allTransactions) {
+    private void setupNavigationButtons(Inventory inv, int page, int end, int totalSize, ConfigManager cm, Player player, UUID targetUUID, String targetName, FilterData filter, double[] weekStats) {
         if (page > 0) inv.setItem(45, createButton(Material.ARROW, "§r" + cm.getTranslation("prev-button")));
         if (end < totalSize) inv.setItem(53, createButton(Material.ARROW, "§r" + cm.getTranslation("next-button")));
 
-        if (player.isOp()) {
+        if (player.hasPermission("transactions.download")) {
             inv.setItem(46, createHeadButton("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvODgyZmFmOWE1ODRjNGQ2NzZkNzMwYjIzZjg5NDJiYjk5N2ZhM2RhZDQ2ZDRmNjVlMjg4YzM5ZWI0NzFjZTcifX19", "§r§6" + cm.getTranslation("download-button")));
         }
 
@@ -134,7 +146,7 @@ public class GuiManager {
         inv.setItem(48, filterBtn);
 
         if (cm.showStatsButton) {
-            inv.setItem(49, createStatsButton(allTransactions, cm));
+            inv.setItem(49, createStatsButton(weekStats, cm));
         }
 
         ItemStack searchBtn = (player.getUniqueId().equals(targetUUID) || player.hasPermission("transactions.view.others"))
@@ -168,9 +180,10 @@ public class GuiManager {
         ItemMeta meta = info.getItemMeta();
         meta.setDisplayName("§e" + plugin.getConfigManager().getTranslatedDescription(t));
         List<String> lore = new ArrayList<>();
+        String senderName = (t.params != null && t.params.length > 0 && t.params[0] != null) ? t.params[0] : "Unknown";
         lore.add("§7" + plugin.getConfigManager().getTranslation("rollback-amount", plugin.getConfigManager().getAmountFormatter().format(t.amount)));
         lore.add("§7" + plugin.getConfigManager().getTranslation("rollback-receiver", targetName));
-        lore.add("§7" + plugin.getConfigManager().getTranslation("rollback-sender", t.params[0]));
+        lore.add("§7" + plugin.getConfigManager().getTranslation("rollback-sender", senderName));
         meta.setLore(lore);
         info.setItemMeta(meta);
 
@@ -183,35 +196,33 @@ public class GuiManager {
         inv.setItem(15, cancel);
         player.openInventory(inv);
     }
-    private ItemStack createStatsButton(List<Transaction> allTransactions, ConfigManager cm) {
+    private ItemStack createStatsButton(double[] weekStats, ConfigManager cm) {
         ItemStack statsButton = getHead("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNTc5NjczMjY0ZWY5NTVmM2Q5NjBlNjk3MzM0MWMxZDhkNjRjZTVjM2YyMzNjYTM0YjI3OTMzNTA4YzM2ODdmMSJ9fX0=");
         ItemMeta statsMeta = statsButton.getItemMeta();
         statsMeta.setDisplayName("§r§6" + cm.getTranslation("stats-1-week-button"));
 
         List<String> statsLore = new ArrayList<>();
-        double income = 0, expense = 0;
-
-        long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(7);
-        for (Transaction trans : allTransactions) {
-            if (trans.timestamp >= cutoff) {
-                if (trans.type == Type.INCOME) income += trans.amount;
-                else if (trans.type == Type.EXPENSE) expense += trans.amount;
-            }
-        }
-
-        statsLore.add("§r§7" + cm.getTranslation("stats-income") + "§a" + cm.getAmountFormatter().format(income) + " " + cm.prefix);
-        statsLore.add("§r§7" + cm.getTranslation("stats-expense") + "§c" + cm.getAmountFormatter().format(expense) + " " + cm.prefix);
+        statsLore.add("§r§7" + cm.getTranslation("stats-income") + "§a" + cm.getAmountFormatter().format(weekStats[0]) + " " + cm.prefix);
+        statsLore.add("§r§7" + cm.getTranslation("stats-expense") + "§c" + cm.getAmountFormatter().format(weekStats[1]) + " " + cm.prefix);
 
         statsMeta.setLore(statsLore);
         statsButton.setItemMeta(statsMeta);
         return statsButton;
     }
 
-    private List<Double> calculateBalanceLog(List<Transaction> transactions, double currentBalance) {
-        List<Double> balances = new ArrayList<>();
+    private java.time.format.DateTimeFormatter dateFormatter(int gmtOffset) {
+        return dtfCache.computeIfAbsent(gmtOffset, off ->
+                java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+                        .withZone(java.time.ZoneOffset.ofHours(off)));
+    }
+
+    private double[] calculateBalanceLog(List<Transaction> transactions, double currentBalance, int limit) {
+        int size = Math.min(transactions.size(), limit);
+        double[] balances = new double[size];
         double temp = currentBalance;
-        for (Transaction t : transactions) {
-            balances.add(temp);
+        for (int i = 0; i < size; i++) {
+            balances[i] = temp;
+            Transaction t = transactions.get(i);
             if (t.type == Type.INCOME) temp -= t.amount;
             else if (t.type == Type.EXPENSE) temp += t.amount;
         }
@@ -243,13 +254,17 @@ public class GuiManager {
     }
 
     public ItemStack getPlayerHead(String playerName) {
+        ItemStack cached = headCache.get(playerName);
+        if (cached != null) return cached.clone();
+        // Evict when cache grows large to prevent unbounded memory growth
+        if (headCache.size() > 500) headCache.clear();
         return headCache.computeIfAbsent(playerName, name -> {
             ItemStack item = new ItemStack(Material.PLAYER_HEAD);
             SkullMeta meta = (SkullMeta) item.getItemMeta();
             meta.setOwningPlayer(Bukkit.getOfflinePlayer(name));
             item.setItemMeta(meta);
             return item;
-        });
+        }).clone();
     }
     public static ItemStack getHead(String base64) {
         ItemStack item = new ItemStack(Material.PLAYER_HEAD);
@@ -268,14 +283,6 @@ public class GuiManager {
         return item;
     }
 
-    private String getTransactionHeadBase64(Type type) {
-        switch (type) {
-            case INCOME: return "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZDY3ZGNlNDY0NTM0OWU0MWE3ZjM1Nzk3ZTJiOTI3OWUzNWE2NWY1ZTgxYTM0NDk2ODg1ZDI3MjY4ZjM2OTEzOSJ9fX0=";
-            case EXPENSE: return "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNGQxMTEwOWY0YWIwM2FhNmM1Yjc2Y2FkMTI5MTc2ZmZiMWZjZThjMTc0ZTY5YzllOGJhMDZiOWY4MDYxZTVhZCJ9fX0=";
-            case YELLOW: return "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvZTQ2N2E3YjlkNzZiYTZkMGZlZDc0MzYwMjUzM2ZjOThjODdhZjBjNjBmODBmMzhkYTc3NGY3YTAxYTIwOTNmYSJ9fX0=";
-            default: return "";
-        }
-    }
     public void openTransactions(Player player, int page, UUID targetUUID, String targetName) {
         if (plugin.getConfigManager().useDialogs && isDialogSupported(player)) {
             openDialog(player, page, targetUUID, targetName);
@@ -316,7 +323,9 @@ public class GuiManager {
         TransactionManager tm = plugin.getTransactionManager();
         ConfigManager cm = plugin.getConfigManager();
 
-        tm.getTransactionsAsync(targetUUID).thenAccept(list -> {
+        tm.getTransactionsAsync(targetUUID).thenAccept(rawList -> {
+            List<Transaction> list;
+            synchronized (rawList) { list = new ArrayList<>(rawList); }
             FilterData filter = tm.playerFilters.computeIfAbsent(player.getUniqueId(), k -> new FilterData());
             if (filterOverride != null) filter.filterType = filterOverride;
 
@@ -336,13 +345,14 @@ public class GuiManager {
 
                     if (nickFilter != null && !nickFilter.isEmpty()) {
                         boolean nickMatch = java.util.Arrays.stream(t.params)
+                                .filter(java.util.Objects::nonNull)
                                 .anyMatch(p -> p.equalsIgnoreCase(nickFilter));
                         if (!nickMatch) continue;
                     }
                     filteredList.add(t);
                 }
             }
-            filteredList.sort((t1, t2) -> Long.compare(t2.timestamp, t1.timestamp));
+
 
             Map<Long, Integer> timestampToIndex = new HashMap<>();
             for (int i = 0; i < list.size(); i++) {
@@ -353,7 +363,8 @@ public class GuiManager {
                 if (!player.isOnline()) return;
 
                 double currentBalance = plugin.getEconomy().getBalance(Bukkit.getOfflinePlayer(targetUUID));
-                List<Double> balanceLog = calculateBalanceLog(list, currentBalance);
+                int dialogEnd = Math.min(list.size(), (page + 1) * 8);
+                double[] balanceLog = calculateBalanceLog(list, currentBalance, dialogEnd);
 
                 final int perPage = 8;
                 int start = page * perPage;
@@ -361,8 +372,7 @@ public class GuiManager {
                 int totalPages = filteredList.isEmpty() ? 1 : (int) Math.ceil(filteredList.size() / (double) perPage);
 
                 int gmtOffset = tm.playerGmtOffset.getOrDefault(player.getUniqueId(), cm.defaultGmtOffset);
-                SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm");
-                sdf.setTimeZone(TimeZone.getTimeZone("GMT" + (gmtOffset >= 0 ? "+" : "") + gmtOffset));
+                java.time.format.DateTimeFormatter dtf = dateFormatter(gmtOffset);
 
                 double weekIncome = 0, weekExpense = 0;
                 long weekCutoff = now - TimeUnit.DAYS.toMillis(7);
@@ -403,7 +413,7 @@ public class GuiManager {
                 } else {
                     for (int i = start; i < end; i++) {
                         Transaction t = filteredList.get(i);
-                        String time = sdf.format(new Date(t.timestamp));
+                        String time = dtf.format(java.time.Instant.ofEpochMilli(t.timestamp));
 
                         String icon, amountColor, msgColor;
                         switch (t.type) {
@@ -425,8 +435,8 @@ public class GuiManager {
 
                         if (tm.showBalance.getOrDefault(player.getUniqueId(), true) && t.type != Type.YELLOW) {
                             Integer idx = timestampToIndex.get(t.timestamp);
-                            if (idx != null && idx < balanceLog.size()) {
-                                double after = balanceLog.get(idx);
+                            if (idx != null && idx < balanceLog.length) {
+                                double after = balanceLog[idx];
                                 double before = after + (t.type == Type.INCOME ? -t.amount : t.amount);
                                 line.append("\n   §8")
                                         .append(cm.getAmountFormatter().format(before))

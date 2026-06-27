@@ -7,6 +7,7 @@ import com.tyurvib.transactions.model.Transaction;
 import com.tyurvib.transactions.model.Type;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.Sound;
 import org.bukkit.entity.Player;
 
 import java.io.BufferedWriter;
@@ -46,10 +47,8 @@ public class TransactionManager {
     public final Set<UUID>              playerInSearchMode = ConcurrentHashMap.newKeySet();
 
 
-    public final Set<UUID> payInProgress      = ConcurrentHashMap.newKeySet();
-    public final Set<UUID> shopInProgress     = ConcurrentHashMap.newKeySet();
-    public final Set<UUID> ecoInProgress      = ConcurrentHashMap.newKeySet();
-    public final Set<UUID> externalInProgress = ConcurrentHashMap.newKeySet();
+    public final Set<UUID> shopInProgress = ConcurrentHashMap.newKeySet();
+    public final Set<UUID> ecoInProgress  = ConcurrentHashMap.newKeySet();
 
     public TransactionManager(Transactions plugin) {
         this.plugin   = plugin;
@@ -98,15 +97,6 @@ public class TransactionManager {
         );
     }
 
-    public List<Transaction> getTransactions(UUID uuid) {
-        try {
-            return getTransactionsAsync(uuid).get(5, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            plugin.getLogger().warning("Таймаут получения транзакций для " + uuid);
-            return transactionCache.getOrDefault(uuid, Collections.emptyList());
-        }
-    }
-
     // ─── Добавление транзакции ───────────────────────────────────────────────
 
     public void addTransaction(UUID uuid, Transaction t) {
@@ -125,6 +115,22 @@ public class TransactionManager {
         }
 
         plugin.getDatabaseManager().queueSaveTransaction(uuid, t);
+
+        Player player = Bukkit.getPlayer(uuid);
+        if (player != null) {
+            boolean actionbar = plugin.getConfigManager().actionbarNotifications;
+            boolean sound = plugin.getConfigManager().soundNotifications;
+            if (actionbar || sound) {
+                String msg = actionbar ? plugin.getConfigManager().getTranslatedDescription(t) : null;
+                Sound sfx = sound ? (t.type == Type.INCOME ? Sound.ENTITY_EXPERIENCE_ORB_PICKUP
+                        : t.type == Type.EXPENSE ? Sound.BLOCK_NOTE_BLOCK_BASS
+                        : Sound.BLOCK_NOTE_BLOCK_PLING) : null;
+                foliaLib.getImpl().runAtEntity(player, task -> {
+                    if (msg != null) player.sendActionBar(msg);
+                    if (sfx != null) player.playSound(player.getLocation(), sfx, 1.0f, 1.0f);
+                });
+            }
+        }
     }
 
 
@@ -132,7 +138,16 @@ public class TransactionManager {
     public void markDirty(UUID uuid)  { dirtySettings.add(uuid); }
 
     private void startSaveTask() {
-        foliaLib.getScheduler().runTimerAsync(task -> saveDirtyPlayers(), 15, 15, TimeUnit.SECONDS);
+        int interval = plugin.getConfigManager().saveIntervalSeconds;
+        foliaLib.getScheduler().runTimerAsync(task -> saveDirtyPlayers(), interval, interval, TimeUnit.SECONDS);
+        // Evict transaction caches for offline players (loaded via admin GUI) every 2 minutes.
+        // Without this, viewed offline players accumulate up to 1000 Transaction objects each, forever.
+        foliaLib.getScheduler().runTimerAsync(task -> evictOfflineCaches(), 2, 2, TimeUnit.MINUTES);
+    }
+
+    private void evictOfflineCaches() {
+        transactionCache.keySet().removeIf(uuid -> Bukkit.getPlayer(uuid) == null);
+        fullyLoaded.removeIf(uuid -> Bukkit.getPlayer(uuid) == null);
     }
 
     /**
@@ -166,6 +181,8 @@ public class TransactionManager {
         rollbackTargetUUID.remove(uuid);
         rollbackTargetName.remove(uuid);
         playerInSearchMode.remove(uuid);
+        ecoInProgress.remove(uuid);
+        shopInProgress.remove(uuid);
     }
 
     public void clearCache() {
@@ -183,7 +200,11 @@ public class TransactionManager {
         Player admin = Bukkit.getPlayer(adminUUID);
         if (admin == null) return;
 
-        getTransactionsAsync(targetUUID).thenAcceptAsync(list -> {
+        getTransactionsAsync(targetUUID).thenAcceptAsync(rawList -> {
+            // Snapshot to avoid CME if addTransaction() modifies the list concurrently
+            List<Transaction> list;
+            synchronized (rawList) { list = new ArrayList<>(rawList); }
+
             if (list.isEmpty()) {
                 foliaLib.getScheduler().runNextTick(t -> admin.sendMessage("§cNo transactions found."));
                 return;
@@ -200,14 +221,12 @@ public class TransactionManager {
             sdf.setTimeZone(TimeZone.getTimeZone("GMT" + (offset >= 0 ? "+" : "") + offset));
 
 
-            List<Transaction> ordered = new ArrayList<>(list);
-            Collections.reverse(ordered);
-
             try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
                 writer.write("Transactions for: " + targetName);
                 writer.newLine();
                 writer.newLine();
-                for (Transaction t : ordered) {
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    Transaction t = list.get(i);
                     String desc = ChatColor.stripColor(
                             plugin.getConfigManager().getTranslatedDescription(t));
                     writer.write(String.format("[%s] %s", sdf.format(new Date(t.timestamp)), desc));
@@ -229,17 +248,4 @@ public class TransactionManager {
     }
 
 
-    public double parseAmount(String s) {
-        s = s.toUpperCase().replace(",", "").trim();
-        double multiplier = 1;
-        if      (s.endsWith("K")) { multiplier = 1_000L;              s = s.substring(0, s.length() - 1); }
-        else if (s.endsWith("M")) { multiplier = 1_000_000L;          s = s.substring(0, s.length() - 1); }
-        else if (s.endsWith("B")) { multiplier = 1_000_000_000L;      s = s.substring(0, s.length() - 1); }
-        else if (s.endsWith("T")) { multiplier = 1_000_000_000_000L;  s = s.substring(0, s.length() - 1); }
-        try {
-            return Double.parseDouble(s) * multiplier;
-        } catch (NumberFormatException ex) {
-            return -1;
-        }
-    }
 }

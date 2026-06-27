@@ -36,39 +36,53 @@ public class ZAuctionHouseListener implements Listener {
         UUID sellerUUID = item.getSellerUniqueId();
         String sellerName = item.getSellerName() != null ? item.getSellerName() : "Unknown";
         double price = item.getPrice().doubleValue();
+        // Снимок баланса ДО покупки — читаем здесь, т.к. событие ещё Pre-Purchase
+        double buyerBalBefore = plugin.getEconomy().getBalance(buyer);
 
         TransactionManager tm = plugin.getTransactionManager();
         tm.shopInProgress.add(buyerUUID);
         if (sellerUUID != null) tm.shopInProgress.add(sellerUUID);
 
-        // Покупатель — EXPENSE
+        // Покупатель — EXPENSE: реальный баланс после покупки читаем через 3 тика
         String buyKey = "transaction-zauctionhouse-buy";
+        final String buyerName = buyer.getName();
         if (plugin.getConfigManager().eventEnabled.getOrDefault(buyKey, true)) {
-            double buyerBal = plugin.getEconomy().getBalance(buyer);
-            tm.addTransaction(buyerUUID, new Transaction(
-                    Type.EXPENSE, buyKey, price, buyerBal, buyerBal - price,
-                    sellerName
-            ).withSource("zAuctionHouse"));
+            plugin.getFoliaLib().getImpl().runLaterAsync(task -> {
+                try {
+                    double buyerBalAfter = plugin.getEconomy().getBalance(buyer);
+                    double actualExpense = buyerBalBefore - buyerBalAfter;
+                    if (actualExpense > 0.01) {
+                        tm.addTransaction(buyerUUID, new Transaction(
+                                Type.EXPENSE, buyKey, actualExpense, buyerBalBefore, buyerBalAfter,
+                                sellerName
+                        ).withSource("zAuctionHouse"));
+                    }
+                } finally {
+                    tm.shopInProgress.remove(buyerUUID);
+                }
+            }, 3L);
+        } else {
+            plugin.getFoliaLib().getImpl().runLaterAsync(task -> tm.shopInProgress.remove(buyerUUID), 3 * 20L);
         }
 
         // Продавец — INCOME (async, т.к. getOfflinePlayer + getBalance могут читать диск)
         String sellKey = "transaction-zauctionhouse-sell";
-        final String buyerName = buyer.getName();
         if (sellerUUID != null && plugin.getConfigManager().eventEnabled.getOrDefault(sellKey, true)) {
             final UUID fSellerUUID = sellerUUID;
             plugin.getFoliaLib().getImpl().runAsync(task -> {
-                OfflinePlayer seller = Bukkit.getOfflinePlayer(fSellerUUID);
-                double sellerBal = plugin.getEconomy().getBalance(seller);
-                tm.addTransaction(fSellerUUID, new Transaction(
-                        Type.INCOME, sellKey, price, sellerBal, sellerBal + price,
-                        buyerName
-                ).withSource("zAuctionHouse"));
-                tm.shopInProgress.remove(fSellerUUID);
+                try {
+                    OfflinePlayer seller = Bukkit.getOfflinePlayer(fSellerUUID);
+                    double sellerBal = plugin.getEconomy().getBalance(seller);
+                    tm.addTransaction(fSellerUUID, new Transaction(
+                            Type.INCOME, sellKey, price, sellerBal, sellerBal + price,
+                            buyerName
+                    ).withSource("zAuctionHouse"));
+                } finally {
+                    tm.shopInProgress.remove(fSellerUUID);
+                }
             });
         } else if (sellerUUID != null) {
             plugin.getFoliaLib().getImpl().runLaterAsync(task -> tm.shopInProgress.remove(sellerUUID), 3 * 20L);
         }
-
-        plugin.getFoliaLib().getImpl().runLaterAsync(task -> tm.shopInProgress.remove(buyerUUID), 3 * 20L);
     }
 }

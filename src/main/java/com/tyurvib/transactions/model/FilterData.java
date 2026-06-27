@@ -1,6 +1,6 @@
 package com.tyurvib.transactions.model;
 
 public class FilterData {
-    public FilterType filterType = FilterType.ALL;
-    public TimePeriod timePeriod = TimePeriod.ALL_TIME;
+    public volatile FilterType filterType = FilterType.ALL;
+    public volatile TimePeriod timePeriod = TimePeriod.ALL_TIME;
 }

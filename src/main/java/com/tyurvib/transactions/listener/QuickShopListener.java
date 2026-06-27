@@ -23,7 +23,7 @@ public class QuickShopListener implements Listener {
         this.plugin = plugin;
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onShopPurchase(ShopSuccessPurchaseEvent e) {
         UUID purchaserUUID = e.getPurchaser().getUniqueIdIfRealPlayer().orElse(null);
         if (purchaserUUID == null) return;

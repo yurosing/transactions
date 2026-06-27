@@ -21,13 +21,17 @@ public class ConfigManager {
 
     private final Transactions plugin;
     private Map<String, String> translations;
-    private DecimalFormat amountFormatter;
+    // DecimalFormat НЕ потокобезопасен, а format() вызывается из region-потоков Folia,
+    // entity-потоков (actionbar) и async (скачивание) — даём каждому потоку свою копию.
+    private final ThreadLocal<DecimalFormat> amountFormatter = ThreadLocal.withInitial(this::createDefaultFormatter);
     public List<String> ignoredPlugins = new ArrayList<>();
 
     public String prefix;
     public boolean showStatsButton;
     public boolean useDialogs;
     public boolean allowBalanceToggle;
+    public boolean actionbarNotifications;
+    public boolean soundNotifications;
     public String incomeMessageColor;
     public String incomeAmountColor;
     public String expenseMessageColor;
@@ -38,13 +42,13 @@ public class ConfigManager {
     public int defaultGmtOffset;
     public boolean logExternalTransactions;
     public int maxDisplayTransactionRange = 90;
+    public int saveIntervalSeconds = 15;
     public Map<String, Boolean> eventEnabled = new HashMap<>();
 
     public ConfigManager(Transactions plugin) {
         this.plugin = plugin;
         // Сначала создаем папку и копируем файлы
         setupLanguageFiles();
-        this.amountFormatter = createDefaultFormatter();
         loadConfigValues();
     }
     public void loadConfigValues() {
@@ -52,6 +56,8 @@ public class ConfigManager {
         prefix = plugin.getConfig().getString("prefix", "💰");
         showStatsButton = plugin.getConfig().getBoolean("show-stats-button", true);
         allowBalanceToggle = plugin.getConfig().getBoolean("allow-balance-toggle", true);
+        actionbarNotifications = plugin.getConfig().getBoolean("actionbar-notifications", true);
+        soundNotifications = plugin.getConfig().getBoolean("sound-notifications", true);
         incomeMessageColor = plugin.getConfig().getString("income-message-color", "§f");
         incomeAmountColor = plugin.getConfig().getString("income-amount-color", "§a");
         expenseMessageColor = plugin.getConfig().getString("expense-message-color", "§f");
@@ -60,12 +66,30 @@ public class ConfigManager {
         yellowMessageColor = plugin.getConfig().getString("yellow-message-color", "§f");
         yellowAmountColor = plugin.getConfig().getString("yellow-amount-color", "§e");
         cleanTransactionsPeriodMs = parseTimePeriod(plugin.getConfig().getString("clean-transactions-period", "14d"));
-        defaultGmtOffset = plugin.getConfig().getInt("default-gmt-offset", 0);
+        int rawGmtOffset = plugin.getConfig().getInt("default-gmt-offset", 0);
+        defaultGmtOffset = Math.max(-18, Math.min(18, rawGmtOffset));
+        if (rawGmtOffset != defaultGmtOffset) {
+            plugin.getLogger().warning("default-gmt-offset " + rawGmtOffset + " is out of range [-18,+18], clamped to " + defaultGmtOffset);
+        }
         logExternalTransactions = plugin.getConfig().getBoolean("log-external-transactions", true);
         maxDisplayTransactionRange = plugin.getConfig().getInt("max-display-transaction-range", 90);
+        if (maxDisplayTransactionRange <= 0) {
+            plugin.getLogger().warning("max-display-transaction-range must be > 0, resetting to 90.");
+            maxDisplayTransactionRange = 90;
+        }
+        int rawSaveInterval = plugin.getConfig().getInt("save-interval-seconds", 15);
+        saveIntervalSeconds = Math.max(5, rawSaveInterval);
+        if (rawSaveInterval < 5) {
+            plugin.getLogger().warning("save-interval-seconds must be >= 5, clamped to 5.");
+        }
         ignoredPlugins = plugin.getConfig().getStringList("ignored-plugins");
 
-        String language = plugin.getConfig().getString("language", "en");
+        String rawLanguage = plugin.getConfig().getString("language", "en");
+        // Sanitize to prevent path traversal via the language config value
+        String language = (rawLanguage != null && rawLanguage.matches("[a-zA-Z0-9_-]+")) ? rawLanguage : "en";
+        if (!language.equals(rawLanguage)) {
+            plugin.getLogger().warning("Invalid language value '" + rawLanguage + "', falling back to 'en'.");
+        }
         File langFile = new File(plugin.getDataFolder() + "/lang", language + ".yml");
         if (!langFile.exists()) {
             langFile = new File(plugin.getDataFolder() + "/lang", "en.yml");
@@ -143,7 +167,7 @@ public class ConfigManager {
 
         // Форматируем сумму
         String sign = (t.type == Type.INCOME) ? "+" : (t.type == Type.EXPENSE) ? "-" : "";
-        String formattedAmount = "(" + sign + amountFormatter.format(Math.abs(t.amount)) + " " + prefix + ")";
+        String formattedAmount = "(" + sign + amountFormatter.get().format(Math.abs(t.amount)) + " " + prefix + ")";
 
         return messageColor + translated + " " + amountColor + formattedAmount;
     }
@@ -158,7 +182,7 @@ public class ConfigManager {
     }
 
     public DecimalFormat getAmountFormatter() {
-        return amountFormatter;
+        return amountFormatter.get();
     }
 
     private DecimalFormat createDefaultFormatter() {
@@ -207,7 +231,7 @@ public class ConfigManager {
                 config.save(configFile);
             }
         } catch (IOException e) {
-            e.printStackTrace();
+            plugin.getLogger().warning("Failed to update config.yml: " + e.getMessage());
         }
 
         File langFolder = new File(plugin.getDataFolder(), "lang");
@@ -224,7 +248,7 @@ public class ConfigManager {
                             langConfig.save(langFile);
                         }
                     } catch (IOException e) {
-                        e.printStackTrace();
+                        plugin.getLogger().warning("Failed to update config file: " + e.getMessage());
                     }
                 }
             }

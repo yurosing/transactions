@@ -46,6 +46,7 @@ public class TransactionsCommand implements CommandExecutor, TabExecutor {
                 if (sub.equals("update")) plugin.getConfigManager().updateFiles();
 
                 plugin.getConfigManager().loadConfigValues();
+                plugin.getTransactionListener().refreshTitleCache();
                 p.sendMessage("§a" + plugin.getConfigManager().getTranslation(sub.equals("update") ? "update-success" : "config-reloaded"));
                 return true;
             }
@@ -65,6 +66,10 @@ public class TransactionsCommand implements CommandExecutor, TabExecutor {
                 }
                 try {
                     int days = Integer.parseInt(args[1]);
+                    if (days <= 0 || days > 3650) {
+                        p.sendMessage("§cRange must be between 1 and 3650 days.");
+                        return true;
+                    }
                     plugin.getConfig().set("max-display-transaction-range", days);
                     plugin.saveConfig();
                     plugin.getConfigManager().loadConfigValues();
@@ -83,6 +88,10 @@ public class TransactionsCommand implements CommandExecutor, TabExecutor {
                 }
                 try {
                     int gmt = Integer.parseInt(args[1]);
+                    if (gmt < -18 || gmt > 18) {
+                        p.sendMessage("§cGMT offset must be between -18 and +18.");
+                        return true;
+                    }
                     plugin.getTransactionManager().playerGmtOffset.put(p.getUniqueId(), gmt);
                     plugin.getTransactionManager().markDirty(p.getUniqueId());
                     p.sendMessage(plugin.getConfigManager().getTranslation("gmt-set", args[1]));
@@ -109,19 +118,37 @@ public class TransactionsCommand implements CommandExecutor, TabExecutor {
                     p.sendMessage("§cUsage: /tr player <name> [txt]");
                     return true;
                 }
+                final boolean wantsTxt = args.length == 3 && args[2].equalsIgnoreCase("txt");
+                if (wantsTxt && !p.hasPermission("transactions.download")) return noPerm(p);
 
-                OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
-                if (!target.hasPlayedBefore() && !target.isOnline()) {
-                    p.sendMessage("§cPlayer not found.");
+                // Онлайн-игрок: без I/O, обрабатываем сразу
+                Player online = Bukkit.getPlayerExact(args[1]);
+                if (online != null) {
+                    if (wantsTxt) {
+                        plugin.getTransactionManager().downloadTransactionsToTxt(p.getUniqueId(), online.getUniqueId(), online.getName());
+                    } else {
+                        plugin.getGuiManager().openTransactions(p, 0, online.getUniqueId(), online.getName());
+                    }
                     return true;
                 }
-                if (args.length == 3 && args[2].equalsIgnoreCase("txt")) {
-                    if (!p.hasPermission("transactions.download")) return noPerm(p);
-                    plugin.getTransactionManager().downloadTransactionsToTxt(p.getUniqueId(), target.getUniqueId(), target.getName());
-                    return true;
-                }
 
-                plugin.getGuiManager().openTransactions(p, 0, target.getUniqueId(), target.getName());
+                // Офлайн-игрок: getOfflinePlayer(name) читает usercache.json — делаем async
+                final String targetName = args[1];
+                plugin.getFoliaLib().getImpl().runAsync(task -> {
+                    OfflinePlayer target = Bukkit.getOfflinePlayer(targetName);
+                    if (!target.hasPlayedBefore()) {
+                        plugin.getFoliaLib().getImpl().runAtEntity(p, t2 ->
+                                p.sendMessage("§cPlayer not found."));
+                        return;
+                    }
+                    if (wantsTxt) {
+                        plugin.getTransactionManager().downloadTransactionsToTxt(
+                                p.getUniqueId(), target.getUniqueId(), target.getName());
+                    } else {
+                        // openTransactions внутри делает runAtEntity — вызов из async безопасен
+                        plugin.getGuiManager().openTransactions(p, 0, target.getUniqueId(), target.getName());
+                    }
+                });
                 return true;
             }
             case "disable" -> {

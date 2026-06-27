@@ -6,6 +6,7 @@ import com.tyurvib.transactions.Transactions;
 import com.tyurvib.transactions.manager.TransactionManager;
 import com.tyurvib.transactions.model.FilterData;
 import com.tyurvib.transactions.model.FilterType;
+import com.tyurvib.transactions.model.TimePeriod;
 import com.tyurvib.transactions.model.Transaction;
 import com.tyurvib.transactions.model.Type;
 import net.milkbowl.vault.economy.EconomyResponse;
@@ -18,27 +19,41 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.player.AsyncPlayerChatEvent;
+import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 public class TransactionListener implements Listener {
 
     private final Transactions plugin;
+    private String cachedMainTitle;
+    private String cachedFilterTitle;
+    private String cachedRollbackTitle;
 
     public TransactionListener(Transactions plugin) {
         this.plugin = plugin;
+        refreshTitleCache();
+    }
+
+    public void refreshTitleCache() {
+        cachedMainTitle    = ChatColor.stripColor(plugin.getConfigManager().getTranslation("gui-title"));
+        cachedFilterTitle  = ChatColor.stripColor(plugin.getConfigManager().getTranslation("filter-gui-title"));
+        cachedRollbackTitle = ChatColor.stripColor(plugin.getConfigManager().getTranslation("rollback-confirm-title"));
     }
 
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
-        if (e.getPlayer().isOp() && plugin.getUpdater() != null && plugin.getUpdater().isUpdateAvailable()) {
+        if (e.getPlayer().hasPermission("transactions.admin") && plugin.getUpdater() != null && plugin.getUpdater().isUpdateAvailable()) {
             e.getPlayer().sendMessage(plugin.getConfigManager().getTranslation("update-available",
                     e.getPlayer().getName(),
                     plugin.getUpdater().getLatestVersion(),
@@ -51,13 +66,9 @@ public class TransactionListener implements Listener {
         if (!(e.getWhoClicked() instanceof Player player)) return;
         if (e.getCurrentItem() == null) return;
 
-        String title = e.getView().getTitle();
-        String mainTitle = ChatColor.stripColor(plugin.getConfigManager().getTranslation("gui-title"));
-        String filterTitle = ChatColor.stripColor(plugin.getConfigManager().getTranslation("filter-gui-title"));
-        String rollbackTitle = ChatColor.stripColor(plugin.getConfigManager().getTranslation("rollback-confirm-title"));
-        String strippedTitle = ChatColor.stripColor(title);
+        String strippedTitle = ChatColor.stripColor(e.getView().getTitle());
 
-        if (!strippedTitle.contains(mainTitle) && !strippedTitle.contains(filterTitle) && !strippedTitle.contains(rollbackTitle)) return;
+        if (!strippedTitle.contains(cachedMainTitle) && !strippedTitle.contains(cachedFilterTitle) && !strippedTitle.contains(cachedRollbackTitle)) return;
         e.setCancelled(true);
 
         TransactionManager tm = plugin.getTransactionManager();
@@ -66,7 +77,7 @@ public class TransactionListener implements Listener {
         int page = tm.currentPage.getOrDefault(player.getUniqueId(), 0);
         int slot = e.getSlot();
 
-        if (strippedTitle.contains(filterTitle)) {
+        if (strippedTitle.contains(cachedFilterTitle)) {
             FilterData fd = tm.playerFilters.computeIfAbsent(player.getUniqueId(), k -> new FilterData());
             if (slot == 1) fd.filterType = FilterType.ALL;
             else if (slot == 2) fd.filterType = FilterType.INCOME;
@@ -79,7 +90,7 @@ public class TransactionListener implements Listener {
             return;
         }
 
-        if (strippedTitle.contains(rollbackTitle)) {
+        if (strippedTitle.contains(cachedRollbackTitle)) {
             if (slot == 11) {
                 Transaction t = tm.pendingRollback.get(player.getUniqueId());
                 if (t != null) {
@@ -107,6 +118,12 @@ public class TransactionListener implements Listener {
             return;
         }
 
+        if (slot == 46 && player.hasPermission("transactions.download")) {
+            plugin.getTransactionManager().downloadTransactionsToTxt(
+                    player.getUniqueId(), targetUUID, targetName);
+            return;
+        }
+
         if (slot == 50) {
             if (player.getUniqueId().equals(targetUUID) || player.hasPermission("transactions.view.others")) {
                 tm.playerInSearchMode.add(player.getUniqueId());
@@ -117,12 +134,32 @@ public class TransactionListener implements Listener {
         }
 
         if (e.getClick().isRightClick() && player.hasPermission("transactions.rollback")) {
-            tm.getTransactionsAsync(targetUUID).thenAccept(list -> {
+            FilterData filter = tm.playerFilters.computeIfAbsent(player.getUniqueId(), k -> new FilterData());
+            // Snapshot filter state before entering async
+            FilterType filterType = filter.filterType;
+            TimePeriod timePeriod = filter.timePeriod;
+            tm.getTransactionsAsync(targetUUID).thenAccept(rawList -> {
+                List<Transaction> snapshot;
+                synchronized (rawList) { snapshot = new ArrayList<>(rawList); }
+                // Apply the same filter as openGUI so slot indices match what the player sees
+                long now = System.currentTimeMillis();
+                long cutoff = (timePeriod == TimePeriod.LAST_7_DAYS) ? now - TimeUnit.DAYS.toMillis(7)
+                        : (timePeriod == TimePeriod.LAST_30_DAYS) ? now - TimeUnit.DAYS.toMillis(30) : 0;
+                List<Transaction> filteredList = new ArrayList<>();
+                for (Transaction tx : snapshot) {
+                    if (timePeriod != TimePeriod.ALL_TIME && tx.timestamp < cutoff) continue;
+                    if (filterType == FilterType.ALL
+                            || (filterType == FilterType.INCOME && tx.type == Type.INCOME)
+                            || (filterType == FilterType.EXPENSE && tx.type == Type.EXPENSE)
+                            || (filterType == FilterType.PAY && tx.key.contains("pay"))
+                            || (filterType == FilterType.OTHER && !tx.key.contains("pay"))) {
+                        filteredList.add(tx);
+                    }
+                }
                 int index = slot + (page * 45);
-                if (index >= 0 && index < list.size()) {
-                    Transaction t = list.get(index);
-                    if (t.key.equals("transaction-pay-received") && !t.rolledBack) {
-                        // ✅ было: getRegionScheduler().run(plugin, player.getLocation(), ...)
+                if (index >= 0 && index < filteredList.size()) {
+                    Transaction t = filteredList.get(index);
+                    if (t.key.equals("transaction-pay-received") && !t.rolledBack.get()) {
                         plugin.getFoliaLib().getImpl().runAtLocation(player.getLocation(), task -> {
                             plugin.getGuiManager().openRollbackGUI(player, t, targetUUID, targetName);
                         });
@@ -133,20 +170,28 @@ public class TransactionListener implements Listener {
     }
 
     private void performRollback(Player admin, Transaction t, UUID targetUUID, String targetName) {
-        if (t.rolledBack) {
+        // compareAndSet — атомарная проверка-и-установка: исключает race condition
+        // между entity-thread'ами разных Folia-регионов (два админа, один и тот же t)
+        if (!t.rolledBack.compareAndSet(false, true)) {
             admin.sendMessage("§c" + plugin.getConfigManager().getTranslation("rollback-already-done"));
             return;
         }
 
-        // ✅ было: getGlobalRegionScheduler().run(plugin, ...)
         plugin.getFoliaLib().getImpl().runNextTick(task -> {
-            String senderName = t.params[0];
+            String senderName = (t.params != null && t.params.length > 0 && t.params[0] != null) ? t.params[0] : null;
+            if (senderName == null) {
+                admin.sendMessage("§cCannot rollback: sender name is unknown.");
+                t.rolledBack.set(false);
+                return;
+            }
+
             OfflinePlayer sender = Bukkit.getOfflinePlayer(senderName);
             OfflinePlayer receiver = Bukkit.getOfflinePlayer(targetName);
             double amount = t.amount;
 
             if (!plugin.getEconomy().has(receiver, amount)) {
                 admin.sendMessage("§c" + plugin.getConfigManager().getTranslation("rollback-insufficient-funds", targetName));
+                t.rolledBack.set(false);
                 return;
             }
 
@@ -154,34 +199,44 @@ public class TransactionListener implements Listener {
             double senBalBefore = plugin.getEconomy().getBalance(sender);
 
             EconomyResponse w = plugin.getEconomy().withdrawPlayer(receiver, amount);
-            if (w.transactionSuccess()) {
-                plugin.getEconomy().depositPlayer(sender, amount);
-
-                t.rolledBack = true;
-                plugin.getDatabaseManager().updateRollbackStatus(targetUUID, t.timestamp, t.key, true);
-
-                plugin.getTransactionManager().addTransaction(receiver.getUniqueId(), new Transaction(
-                        Type.EXPENSE, "transaction-rollback", amount, recBalBefore, recBalBefore - amount, senderName));
-
-                plugin.getTransactionManager().addTransaction(sender.getUniqueId(), new Transaction(
-                        Type.INCOME, "transaction-rollback-received", amount, senBalBefore, senBalBefore + amount, targetName));
-
-                admin.sendMessage("§aRollback successful.");
-                // ✅ было: getRegionScheduler().run(plugin, admin.getLocation(), ...)
-                plugin.getFoliaLib().getImpl().runAtLocation(admin.getLocation(), t2 -> {
-                    plugin.getGuiManager().openGUI(admin, 0, targetUUID, targetName);
-                });
+            if (!w.transactionSuccess()) {
+                t.rolledBack.set(false);
+                admin.sendMessage("§cRollback failed: could not withdraw funds from " + targetName + ".");
+                return;
             }
+
+            EconomyResponse d = plugin.getEconomy().depositPlayer(sender, amount);
+            if (!d.transactionSuccess()) {
+                // Компенсация: возвращаем деньги получателю, чтобы не потерять их
+                plugin.getEconomy().depositPlayer(receiver, amount);
+                t.rolledBack.set(false);
+                admin.sendMessage("§cRollback failed: deposit to " + senderName + " failed. Funds have been restored to " + targetName + ".");
+                plugin.getLogger().warning("Rollback compensation triggered: returned " + amount + " to " + targetName);
+                return;
+            }
+
+            plugin.getDatabaseManager().updateRollbackStatus(targetUUID, t.timestamp, t.key, true);
+
+            plugin.getTransactionManager().addTransaction(receiver.getUniqueId(), new Transaction(
+                    Type.EXPENSE, "transaction-rollback", amount, recBalBefore, recBalBefore - amount, senderName));
+
+            plugin.getTransactionManager().addTransaction(sender.getUniqueId(), new Transaction(
+                    Type.INCOME, "transaction-rollback-received", amount, senBalBefore, senBalBefore + amount, targetName));
+
+            admin.sendMessage("§aRollback successful.");
+            plugin.getFoliaLib().getImpl().runAtLocation(admin.getLocation(), t2 -> {
+                plugin.getGuiManager().openGUI(admin, 0, targetUUID, targetName);
+            });
         });
     }
 
     @EventHandler
-    public void onChat(AsyncPlayerChatEvent e) {
+    public void onChat(AsyncChatEvent e) {
         Player p = e.getPlayer();
         if (!plugin.getTransactionManager().playerInSearchMode.remove(p.getUniqueId())) return;
 
         e.setCancelled(true);
-        String searchName = e.getMessage().trim();
+        String searchName = PlainTextComponentSerializer.plainText().serialize(e.message()).trim();
         if (searchName.isEmpty()) return;
 
         TransactionManager tm = plugin.getTransactionManager();
@@ -189,19 +244,21 @@ public class TransactionListener implements Listener {
         String targetName = tm.searchTargetPlayer.getOrDefault(p.getUniqueId(), p.getName());
         tm.getTransactionsAsync(targetUUID).thenAccept(all -> {
             List<Transaction> found = all.stream()
-                    .filter(t -> java.util.Arrays.stream(t.params).anyMatch(param -> param.equalsIgnoreCase(searchName)))
+                    .filter(t -> java.util.Arrays.stream(t.params)
+                            .filter(java.util.Objects::nonNull)
+                            .anyMatch(param -> param.equalsIgnoreCase(searchName)))
                     .collect(java.util.stream.Collectors.toList());
 
-            // ✅ было: player вместо p (баг!) + getRegionScheduler()
-            plugin.getFoliaLib().getImpl().runAtLocation(p.getLocation(), task -> {
-                if (found.isEmpty()) {
-                    p.sendMessage("§c" + plugin.getConfigManager().getTranslation("no-transactions-found", searchName));
-                } else {
-                    tm.searchTargetPlayer.put(p.getUniqueId(), searchName);
-                    p.sendMessage("§a" + plugin.getConfigManager().getTranslation("search-success", String.valueOf(found.size())));
-                }
-                plugin.getGuiManager().openGUI(p, 0, targetUUID, targetName);
-            });
+            // sendMessage is safe from any thread; openGUI dispatches to entity thread internally.
+            // Calling p.getLocation() from an async thread (AsyncPlayerChatEvent) violates
+            // Folia thread-safety — runAtLocation is not needed here.
+            if (found.isEmpty()) {
+                p.sendMessage("§c" + plugin.getConfigManager().getTranslation("no-transactions-found", searchName));
+            } else {
+                tm.searchTargetPlayer.put(p.getUniqueId(), searchName);
+                p.sendMessage("§a" + plugin.getConfigManager().getTranslation("search-success", String.valueOf(found.size())));
+            }
+            plugin.getGuiManager().openGUI(p, 0, targetUUID, targetName);
         });
     }
 
@@ -241,24 +298,26 @@ public class TransactionListener implements Listener {
 
             // ✅ было: getGlobalRegionScheduler().runDelayed(plugin, ..., 5L)
             plugin.getFoliaLib().getImpl().runLater(task -> {
-                double senderBalAfter = plugin.getEconomy().getBalance(sender);
-                double senderDelta = senderBalBefore - senderBalAfter;
-                if (senderDelta > 0.01) {
-                    tm.addTransaction(senderId, new Transaction(
-                            Type.EXPENSE, "transaction-pay-sent", senderDelta, senderBalBefore, senderBalAfter, target.getName()
-                    ));
-                }
+                try {
+                    double senderBalAfter = plugin.getEconomy().getBalance(sender);
+                    double senderDelta = senderBalBefore - senderBalAfter;
+                    if (senderDelta > 0.01) {
+                        tm.addTransaction(senderId, new Transaction(
+                                Type.EXPENSE, "transaction-pay-sent", senderDelta, senderBalBefore, senderBalAfter, target.getName()
+                        ));
+                    }
 
-                double targetBalAfter = plugin.getEconomy().getBalance(target);
-                double targetDelta = targetBalAfter - targetBalBefore;
-                if (targetDelta > 0.01) {
-                    tm.addTransaction(targetId, new Transaction(
-                            Type.INCOME, "transaction-pay-received", targetDelta, targetBalBefore, targetBalAfter, sender.getName()
-                    ));
+                    double targetBalAfter = plugin.getEconomy().getBalance(target);
+                    double targetDelta = targetBalAfter - targetBalBefore;
+                    if (targetDelta > 0.01) {
+                        tm.addTransaction(targetId, new Transaction(
+                                Type.INCOME, "transaction-pay-received", targetDelta, targetBalBefore, targetBalAfter, sender.getName()
+                        ));
+                    }
+                } finally {
+                    tm.ecoInProgress.remove(senderId);
+                    tm.ecoInProgress.remove(targetId);
                 }
-
-                tm.ecoInProgress.remove(senderId);
-                tm.ecoInProgress.remove(targetId);
             }, 5L);
             return;
         }
@@ -280,20 +339,23 @@ public class TransactionListener implements Listener {
             tm.ecoInProgress.add(tId);
 
             plugin.getFoliaLib().getImpl().runLater(task -> {
-                double balanceAfter = plugin.getEconomy().getBalance(target);
-                double delta = balanceAfter - balanceBefore;
+                try {
+                    double balanceAfter = plugin.getEconomy().getBalance(target);
+                    double delta = balanceAfter - balanceBefore;
 
-                if (isSet) {
-                    tm.addTransaction(tId, new Transaction(
-                            Type.YELLOW, "transaction-balance-set", balanceAfter, balanceBefore, balanceAfter, actorName
-                    ));
-                } else if (Math.abs(delta) > 0.01) {
-                    Type type = (delta > 0) ? Type.INCOME : Type.EXPENSE;
-                    tm.addTransaction(tId, new Transaction(
-                            type, key, Math.abs(delta), balanceBefore, balanceAfter, actorName
-                    ));
+                    if (isSet) {
+                        tm.addTransaction(tId, new Transaction(
+                                Type.YELLOW, "transaction-balance-set", balanceAfter, balanceBefore, balanceAfter, actorName
+                        ));
+                    } else if (Math.abs(delta) > 0.01) {
+                        Type type = (delta > 0) ? Type.INCOME : Type.EXPENSE;
+                        tm.addTransaction(tId, new Transaction(
+                                type, key, Math.abs(delta), balanceBefore, balanceAfter, actorName
+                        ));
+                    }
+                } finally {
+                    tm.ecoInProgress.remove(tId);
                 }
-                tm.ecoInProgress.remove(tId);
             }, 5L);
         }
     }
@@ -304,19 +366,19 @@ public class TransactionListener implements Listener {
 
         UUID uuid = e.getOfflinePlayer().getUniqueId();
         double amount = e.getAmount();
+        // Баланс читаем здесь — vault-events стреляет до фактического вычета,
+        // поэтому значение является balanceBefore. В runNextTick баланс уже изменён.
+        double balanceBefore = plugin.getEconomy().getBalance(e.getOfflinePlayer());
 
         plugin.getFoliaLib().getImpl().runNextTick(task -> {
             String eventKey = "transaction-external-withdraw";
             if (!isEventEnabled(eventKey)) return;
 
             TransactionManager tm = plugin.getTransactionManager();
-            if (tm.payInProgress.contains(uuid) ||
-                    tm.ecoInProgress.contains(uuid) ||
-                    tm.shopInProgress.contains(uuid)) return;
+            if (tm.ecoInProgress.contains(uuid) || tm.shopInProgress.contains(uuid)) return;
 
-            double balanceBefore = plugin.getEconomy().getBalance(e.getOfflinePlayer());
-            double balanceAfter = Math.max(0, balanceBefore - amount);
             if (amount > 0) {
+                double balanceAfter = plugin.getEconomy().getBalance(e.getOfflinePlayer());
                 plugin.getTransactionManager().addTransaction(uuid,
                         new Transaction(Type.EXPENSE, eventKey, amount, balanceBefore, balanceAfter));
             }
@@ -329,19 +391,19 @@ public class TransactionListener implements Listener {
 
         UUID uuid = e.getOfflinePlayer().getUniqueId();
         double amount = e.getAmount();
+        // Баланс читаем здесь — до пополнения, как balanceBefore.
+        double balanceBefore = plugin.getEconomy().getBalance(e.getOfflinePlayer());
 
         plugin.getFoliaLib().getImpl().runNextTick(task -> {
             String eventKey = "transaction-external-deposit";
             if (!isEventEnabled(eventKey)) return;
 
             TransactionManager tm = plugin.getTransactionManager();
-            if (tm.payInProgress.contains(uuid) ||
-                    tm.ecoInProgress.contains(uuid) ||
-                    tm.shopInProgress.contains(uuid)) return;
+            if (tm.ecoInProgress.contains(uuid) || tm.shopInProgress.contains(uuid)) return;
 
-            double balanceBefore = plugin.getEconomy().getBalance(e.getOfflinePlayer());
+            double balanceAfter = plugin.getEconomy().getBalance(e.getOfflinePlayer());
             plugin.getTransactionManager().addTransaction(uuid,
-                    new Transaction(Type.INCOME, eventKey, amount, balanceBefore, balanceBefore + amount));
+                    new Transaction(Type.INCOME, eventKey, amount, balanceBefore, balanceAfter));
         });
     }
 
@@ -370,14 +432,23 @@ public class TransactionListener implements Listener {
     public void onQuit(org.bukkit.event.player.PlayerQuitEvent e) {
         UUID uuid = e.getPlayer().getUniqueId();
         TransactionManager tm = plugin.getTransactionManager();
-        if (tm.isDirty(uuid)) {
-            plugin.getDatabaseManager().savePlayerSettingsSync(
-                    Set.of(uuid),
-                    tm.playerGmtOffset,
-                    tm.playerFilters,
-                    tm.showBalance
-            );
+        try {
+            if (tm.isDirty(uuid)) {
+                // Must use a mutable set — Set.of() is immutable and savePlayerSettingsSync
+                // calls removeAll() on it, which throws UnsupportedOperationException.
+                Set<UUID> single = new HashSet<>();
+                single.add(uuid);
+                plugin.getDatabaseManager().savePlayerSettingsSync(
+                        single,
+                        tm.playerGmtOffset,
+                        tm.playerFilters,
+                        tm.showBalance
+                );
+                tm.dirtySettings.remove(uuid);
+            }
+        } finally {
+            // Always clean up session state regardless of save outcome
+            tm.onPlayerQuit(uuid);
         }
-        tm.onPlayerQuit(uuid);
     }
 }

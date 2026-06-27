@@ -1,12 +1,14 @@
 package com.tyurvib.transactions.model;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 public class Transaction {
     public Type type;
     public String key;
     public double amount;
     public String[] params;
     public long timestamp;
-    public boolean rolledBack;
+    public final AtomicBoolean rolledBack = new AtomicBoolean(false);
     public double balanceBefore;
     public double balanceAfter;
     public String source; // имя плагина-источника

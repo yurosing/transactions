@@ -24,14 +24,17 @@ public class Updater {
         this.modrinthProjectId = modrinthProjectId;
         this.updateAvailable = false;
         this.latestVersion = plugin.getDescription().getVersion();
-        this.foliaLib = new FoliaLib(plugin);
+        // Reuse the plugin's FoliaLib instance instead of creating a second one
+        this.foliaLib = plugin.getFoliaLib();
+        checkForUpdates();
     }
 
     public void checkForUpdates() {
         foliaLib.getScheduler().runAsync((scheduledTask) -> {
+            HttpURLConnection connection = null;
             try {
                 URL url = new URL("https://api.modrinth.com/v2/project/" + modrinthProjectId + "/version");
-                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod("GET");
                 connection.setRequestProperty("User-Agent", "Transactions-Plugin/" + plugin.getDescription().getVersion());
                 connection.setConnectTimeout(5000);
@@ -79,6 +82,8 @@ public class Updater {
                 }
             } catch (Exception e) {
                 plugin.getLogger().warning("Could not check for updates: " + e.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
             }
         });
     }

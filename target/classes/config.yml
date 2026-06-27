@@ -3,7 +3,10 @@ prefix: "Ⓞ"
 #Warning! when downloading a new version of the plugin, please use /tr update.
 # Whether to show the "2-week statistics" button in the GUI
 show-stats-button: true
+# How often (in seconds) player settings are saved to the database. Minimum: 5
 save-interval-seconds: 60
+# Maximum number of days a player can request when using the range filter. Must be > 0
+max-display-transaction-range: 90
 # The language of the plugin. Available languages:
 language: en
   #ru — Russian
@@ -31,6 +34,10 @@ yellow-amount-color: "§e"
 clean-transactions-period: "14d"
 log-external-transactions: true
 allow-balance-toggle: true
+# Show actionbar notification on balance change (income/expense/set)
+actionbar-notifications: true
+# Play sound on balance change (income/expense/set)
+sound-notifications: true
 default-gmt-offset: 0
 transaction-villagermarket-buy:
   enabled: true
