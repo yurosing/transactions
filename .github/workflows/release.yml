@@ -30,16 +30,26 @@ jobs:
           maven-version: '3.9.9'
 
       - name: Build plugin
-        run: mvn --batch-mode -Dpaper.api.version=1.21.11-R0.1-SNAPSHOT clean package
+        run: |
+          for attempt in 1 2 3 4 5; do
+            mvn --batch-mode -U -Dmaven.wagon.http.retryHandler.count=5 -Dpaper.api.version=1.21.11-R0.1-SNAPSHOT clean package && exit 0
+            echo "Maven attempt $attempt failed; retrying in 15 seconds..."
+            sleep 15
+          done
+          exit 1
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: Transactions-${{ github.ref_name }}
-          path: target/*-shaded.jar
+          path: target/Transactions-*.jar
+          if-no-files-found: error
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/*-shaded.jar --generate-notes --title "$GITHUB_REF_NAME"
+        run: |
+          JAR=$(find target -maxdepth 1 -type f -name 'Transactions-*.jar' ! -name 'original-*' | head -n 1)
+          test -n "$JAR"
+          gh release create "$GITHUB_REF_NAME" "$JAR" --generate-notes --title "$GITHUB_REF_NAME"
