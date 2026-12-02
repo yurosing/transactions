@@ -39,9 +39,28 @@ actionbar-notifications: true
 # Play sound on balance change (income/expense/set)
 sound-notifications: true
 default-gmt-offset: 0
-transaction-villagermarket-buy:
-  enabled: true
+events:
+  transaction-quickshop-buy:
+    enabled: true
+  transaction-quickshop-sell:
+    enabled: true
+  transaction-villagermarket-buy:
+    enabled: true
   transaction-villagermarket-sell:
+    enabled: true
+  transaction-zauctionhouse-buy:
+    enabled: true
+  transaction-zauctionhouse-sell:
+    enabled: true
+  transaction-external-withdraw:
+    enabled: true
+  transaction-external-deposit:
+    enabled: true
+  transaction-admin-give:
+    enabled: true
+  transaction-admin-take:
+    enabled: true
+  transaction-balance-set:
     enabled: true
 ###############################
 ignored-plugins:              #

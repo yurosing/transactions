@@ -39,9 +39,9 @@
       </plugin>
       <plugin>
         <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
         <configuration>
-          <source>16</source>
-          <target>16</target>
+          <release>${maven.compiler.release}</release>
           <excludes>
             <exclude>**/listener/ResidenceListener.java</exclude>
           </excludes>
@@ -83,7 +83,7 @@
     <dependency>
       <groupId>io.papermc.paper</groupId>
       <artifactId>paper-api</artifactId>
-      <version>1.21.9-R0.1-SNAPSHOT</version>
+      <version>1.21.11-R0.1-SNAPSHOT</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
@@ -123,15 +123,11 @@
       <version>5.7.1</version>
       <scope>provided</scope>
     </dependency>
-    <dependency>
-      <groupId>me.zrips</groupId>
-      <artifactId>zauctionhouse</artifactId>
-      <version>4.0.0.6</version>
-      <scope>provided</scope>
-    </dependency>
   </dependencies>
   <properties>
-    <java.version>21</java.version>
+    <maven.compiler.release>${java.version}</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <java.version>21</java.version>
+    <paper.api.version>1.21.11-R0.1-SNAPSHOT</paper.api.version>
   </properties>
 </project>

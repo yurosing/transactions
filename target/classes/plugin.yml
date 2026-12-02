@@ -48,6 +48,5 @@ depend:
 softdepend:
   - QuickShop-Hikari
   - VillagerMarket
-  - zAuctionHouse
   - PlayerWarps
   - Residence
