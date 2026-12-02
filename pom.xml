@@ -54,7 +54,6 @@
                     <!-- Убери exclude после добавления Residence.jar через mvn install:install-file -->
                     <excludes>
                         <exclude>**/listener/ResidenceListener.java</exclude>
-                        <exclude>**/listener/ZAuctionHouseListener.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>
