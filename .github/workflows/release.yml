@@ -12,16 +12,25 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: 26.1
+            paper_api: 26.1.2.build.69-stable
+          - name: 26.2
+            paper_api: 26.2.build.129-stable
+          - name: 26.3
+            paper_api: 26.3.build.272-stable
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Set up Java 21
+      - name: Set up Java 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
           cache: maven
 
       - name: Set up Maven
@@ -32,24 +41,39 @@ jobs:
       - name: Build plugin
         run: |
           for attempt in 1 2 3 4 5; do
-            mvn --batch-mode -U -Dmaven.wagon.http.retryHandler.count=5 -Dpaper.api.version=1.21.11-R0.1-SNAPSHOT clean package && exit 0
+            mvn --batch-mode -U -Dmaven.wagon.http.retryHandler.count=5 -Djava.version=25 -Dpaper.api.version=${{ matrix.paper_api }} clean package && exit 0
             echo "Maven attempt $attempt failed; retrying in 15 seconds..."
             sleep 15
           done
           exit 1
 
+      - name: Name build artifact
+        run: mv target/Transactions-*.jar target/Transactions-${{ matrix.name }}.jar
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Transactions-${{ github.ref_name }}
-          path: target/Transactions-*.jar
+          name: Transactions-${{ github.ref_name }}-${{ matrix.name }}
+          path: target/Transactions-${{ matrix.name }}.jar
           if-no-files-found: error
 
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Transactions-${{ github.ref_name }}-*
+          merge-multiple: true
+          path: release-assets
+
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          JAR=$(find target -maxdepth 1 -type f -name 'Transactions-*.jar' ! -name 'original-*' | head -n 1)
-          test -n "$JAR"
-          gh release create "$GITHUB_REF_NAME" "$JAR" --generate-notes --title "$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" release-assets/*.jar --generate-notes --title "$GITHUB_REF_NAME"
