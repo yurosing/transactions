@@ -156,9 +156,9 @@
       </dependency>
       -->
       <dependency>
-          <groupId>com.tcoded</groupId>
+          <groupId>com.github.technicallycoded</groupId>
           <artifactId>FoliaLib</artifactId>
-          <version>0.4.3</version>
+          <version>v0.4.3</version>
           <scope>compile</scope>
       </dependency>
       <dependency>
