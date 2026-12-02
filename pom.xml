@@ -54,6 +54,7 @@
                     <!-- Убери exclude после добавления Residence.jar через mvn install:install-file -->
                     <excludes>
                         <exclude>**/listener/ResidenceListener.java</exclude>
+                        <exclude>**/listener/ZAuctionHouseListener.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>
@@ -145,13 +146,6 @@
           <groupId>com.viaversion</groupId>
           <artifactId>viaversion-api</artifactId>
           <version>5.7.1</version>
-          <scope>provided</scope>
-      </dependency>
-      <!-- zAuctionHouse — установлен из локального jar -->
-      <dependency>
-          <groupId>me.zrips</groupId>
-          <artifactId>zauctionhouse</artifactId>
-          <version>4.0.0.6</version>
           <scope>provided</scope>
       </dependency>
       <!-- Residence: нет в публичных Maven репо.
